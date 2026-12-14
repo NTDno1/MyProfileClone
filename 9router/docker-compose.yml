@@ -1,0 +1,25 @@
+services:
+  9router:
+    image: ${NINE_ROUTER_IMAGE:-decolua/9router:latest}
+    container_name: 9router
+    restart: unless-stopped
+    env_file:
+      - ./.env
+    ports:
+      - "${NINE_ROUTER_BIND_HOST:-127.0.0.1}:${NINE_ROUTER_PORT:-20128}:${PORT:-20128}"
+    volumes:
+      - ./data:/app/data
+    networks:
+      - profile-net
+    labels:
+      - "keep=true"
+      - "managed-by=myprofile-deploy"
+    deploy:
+      resources:
+        limits:
+          memory: ${NINE_ROUTER_MEMORY:-512m}
+
+networks:
+  profile-net:
+    name: profile-net
+    external: true

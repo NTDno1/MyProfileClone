@@ -7,6 +7,7 @@ Tài liệu này hướng dẫn chi tiết cách đóng gói và chạy dự án
 ## 1. Chuẩn Bị Máy Chủ Ubuntu (Bắt buộc cho VPS 1 GB RAM)
 
 ### 1.1. Tạo 2 GB Swap (RAM ảo)
+> **Cực kỳ quan trọng:** Quá trình `docker build` hoặc chạy Next.js cần nhiều RAM hơn 1 GB trong lúc đóng gói mã nguồn. Nếu không tạo Swap, Linux sẽ tự động tắt ngang tiến trình (`Killed`).
 
 SSH vào máy chủ Ubuntu và chạy lần lượt:
 

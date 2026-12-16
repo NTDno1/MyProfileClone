@@ -119,7 +119,9 @@ run_full_restore() {
     return 1
   fi
 
-  if ! tar -tzf "$archive_path" | grep -qE '^(\./)?manifest\.txt$'; then
+  local archive_list
+  archive_list="$(tar -tzf "$archive_path" 2>/dev/null || true)"
+  if ! grep -qE '^(\./)?manifest\.txt$' <<< "$archive_list"; then
     log_err "File '$archive_path' khong phai goi Full Migration Backup hop le (thieu manifest.txt)."
     return 1
   fi

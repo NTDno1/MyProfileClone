@@ -312,7 +312,7 @@ create_mongo_db_user() {
       -e "APP_USER=${app_user}" \
       -e "APP_PASS=${app_pass}" \
       -e "GRANT_MONITOR=${grant_monitor}" \
-      "$MONGO_CONTAINER" sh -c 'mongosh --quiet -u "$ROOT_USER" -p "$ROOT_PASS" --authenticationDatabase admin' <<'EOF'
+      "$MONGO_CONTAINER" sh -c 'cat > /tmp/.myprofile_user.js && mongosh --quiet --norc -u "$ROOT_USER" -p "$ROOT_PASS" --authenticationDatabase admin --file /tmp/.myprofile_user.js; rc=$?; rm -f /tmp/.myprofile_user.js; exit $rc' <<'EOF'
 const targetDbName = process.env.TARGET_DB;
 const appUser = process.env.APP_USER;
 const appPass = process.env.APP_PASS;

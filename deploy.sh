@@ -447,7 +447,9 @@ restore_9router() {
     return 1
   fi
 
-  if ! tar -tzf "$archive_path" | grep -qE '^(\./)?(\.env|data/)'; then
+  local archive_list
+  archive_list="$(tar -tzf "$archive_path" 2>/dev/null || true)"
+  if ! grep -qE '^(\./)?(\.env|data/)' <<< "$archive_list"; then
     log_err "File '$archive_path' khong phai goi backup hop le cua 9router (thieu data/ hoac .env)."
     return 1
   fi

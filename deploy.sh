@@ -2,94 +2,86 @@
 set -euo pipefail
 
 # ==============================================================================
-# DOCKER DEPLOY MANAGER (VPS UBUNTU) - PURE ASCII OUTPUT (NO FONT/EMOJI GLITCH)
-# Supported modes:
-#   1) Build & run BOTH web projects (datnguyentien.online + bio-link/na2hand.com)
-#   2) Build & run datnguyentien only (pofology - port 3000)
-#   3) Build & run bio-link only (na2hand.com - port 3005)
-#   4) Clean server junk & optimize VPS disk
-#   5) Manage 9Router AI Gateway (Start / Stop / Restart / Update / Backup / Restore)
-#   6) Pull latest code & deploy.sh from GitHub (git pull)
+# TRINH QUAN LY BUILD, DEPLOY & MIGRATION VPS ALL-IN-ONE (PURE ASCII, LF)
+# Ho tro:
+#   1) Build & chay CA 2 DU AN web (datnguyentien + bio-link + file-storage)
+#   2) Chi build du an datnguyentien (pofology :3000)
+#   3) Chi build du an bio-link      (na2hand  :3005)
+#   4) Don dep file rac & toi uu dung luong o cung VPS
+#   5) Quan ly 9Router AI Gateway (Start/Stop/Restart/Update/Backup/Restore)
+#   6) Keo code & cap nhat deploy.sh moi nhat tu GitHub (git pull)
+#   7) Cai dat day du moi truong VPS moi (Docker/Nginx/Certbot/Swap/UFW/TZ)
+#   8) Cai dat & Quan ly MongoDB Docker (mount ra ngoai, AVX check, backup)
+#   9) Cau hinh Database, Tai khoan Admin & tu dong Seed Master Data
+#  10) Cau hinh Domain, Nginx & SSL thong minh cho tung du an
+#  11) Sao luu & Khoi phuc toan bo he thong de chuyen server (All-in-One)
+#  12) Wizard: Cai dat VPS moi tu A-Z (tu dong huong dan tung buoc)
 #
-# Quick CLI usage on VPS:
-#   bash deploy.sh                         -> Interactive menu (1-6 / 0)
-#   bash deploy.sh 1|2|3|4|5|6             -> Run option directly
-#   bash deploy.sh 9router start           -> Init (.env) & start 9router
-#   bash deploy.sh 9router stop            -> Stop 9router (keeps data & .env)
-#   bash deploy.sh 9router restart         -> Restart 9router (reloads .env)
-#   bash deploy.sh 9router update          -> Pull latest 9router image & recreate
-#   bash deploy.sh 9router status          -> Show status, RAM/CPU & recent logs
-#   bash deploy.sh 9router logs            -> Follow live container logs
-#   bash deploy.sh 9router backup          -> Create 1 portable .tar.gz archive
-#   bash deploy.sh 9router restore <file>  -> Restore full 9router on any server
+# Quick CLI usage:
+#   deploy                          -> Menu tuong tac (1-12 / 0)
+#   deploy 1..12                    -> Chay nhanh muc tuong ung
+#   deploy 9router <start|stop|restart|update|status|logs|backup|restore>
+#   deploy mongo   <start|stop|restart|reconfigure|status|logs|create-user|backup|restore|navicat>
+#   deploy db      <all|pofology|bio-link|storage-key|seed>
+#   deploy nginx   <pofology|bio-link|9router|all|status>
+#   deploy backup  <backup|restore|list>
+#   deploy wizard                   -> Chay Wizard cai dat VPS moi tu A-Z
 # ==============================================================================
 
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NETWORK_NAME="profile-net"
-STORAGE_DIR="$REPO_DIR/storage-data"
-STORAGE_API_KEY="${STORAGE_API_KEY:-myprofile_storage_2026_key}"
-BACKUP_DIR="/tmp/myprofile_deploy_backup"
+SELF_PATH="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+REPO_DIR="$(cd "$(dirname "$SELF_PATH")" && pwd)"
+export REPO_DIR
 
-# 9Router paths
-NINE_ROUTER_CONTAINER="9router"
-NINE_ROUTER_DIR="$REPO_DIR/9router"
-NINE_ROUTER_DATA_DIR="$NINE_ROUTER_DIR/data"
-NINE_ROUTER_BACKUP_DIR="$NINE_ROUTER_DIR/backups"
-NINE_ROUTER_ENV="$NINE_ROUTER_DIR/.env"
-NINE_ROUTER_ENV_EXAMPLE="$NINE_ROUTER_DIR/.env.example"
-
-GREEN='\033[0;32m'
-CYAN='\033[0;36m'
-YELLOW='\033[1;33m'
-RED='\033[0;31m'
-NC='\033[0m'
-
-log_info()  { echo -e "${CYAN}[INFO]${NC} $1"; }
-log_ok()    { echo -e "${GREEN}[OK]${NC}   $1"; }
-log_warn()  { echo -e "${YELLOW}[WARN]${NC} $1"; }
-log_err()   { echo -e "${RED}[ERR]${NC}  $1"; }
-
-# Auto-register global command `deploy.sh` & `deploy` so typing `deploy.sh` works from anywhere
-install_global_shortcut() {
-  chmod +x "$REPO_DIR/deploy.sh" 2>/dev/null || true
-  if [ -w /usr/local/bin ]; then
-    ln -sf "$REPO_DIR/deploy.sh" /usr/local/bin/deploy.sh 2>/dev/null || true
-    ln -sf "$REPO_DIR/deploy.sh" /usr/local/bin/deploy 2>/dev/null || true
-  fi
-}
+# Load shared helpers & modular scripts
+# shellcheck source=scripts/common.sh
+source "$REPO_DIR/scripts/common.sh"
+# shellcheck source=scripts/bootstrap.sh
+source "$REPO_DIR/scripts/bootstrap.sh"
+# shellcheck source=scripts/mongo-manager.sh
+source "$REPO_DIR/scripts/mongo-manager.sh"
+# shellcheck source=scripts/db-config.sh
+source "$REPO_DIR/scripts/db-config.sh"
+# shellcheck source=scripts/nginx-ssl.sh
+source "$REPO_DIR/scripts/nginx-ssl.sh"
+# shellcheck source=scripts/full-backup.sh
+source "$REPO_DIR/scripts/full-backup.sh"
 
 # ------------------------------------------------------------------------------
-# Step 1: Safely pull latest code from GitHub (preserves bio-link runtime data)
+# Step 1: Safely pull latest code from GitHub (current branch, preserves data)
 # ------------------------------------------------------------------------------
 pull_latest_code() {
-  log_info "Dang cap nhat ma nguon moi nhat tu GitHub (nhanh main)..."
+  local cur_branch
+  cur_branch="$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")"
+  log_info "Dang cap nhat ma nguon moi nhat tu GitHub (nhanh ${cur_branch})..."
   cd "$REPO_DIR"
-  mkdir -p "$BACKUP_DIR"
+  mkdir -p "$BACKUP_TMP_DIR"
 
   for f in config.json auth.json mongo-settings.json shop-store.json analytics-logs.json; do
-    if [ -f "$REPO_DIR/bio-link/data/$f" ]; then
-      cp -f "$REPO_DIR/bio-link/data/$f" "$BACKUP_DIR/$f"
+    if [ -f "$BIOLINK_DATA_DIR/$f" ]; then
+      cp -f "$BIOLINK_DATA_DIR/$f" "$BACKUP_TMP_DIR/$f"
     fi
   done
 
   git checkout -- bio-link/data/config.json 2>/dev/null || true
-  git pull origin main
+  git pull origin "$cur_branch"
 
-  mkdir -p "$REPO_DIR/bio-link/data" "$REPO_DIR/bio-link/uploads"
+  mkdir -p "$BIOLINK_DATA_DIR" "$BIOLINK_UPLOADS_DIR"
   for f in config.json auth.json mongo-settings.json shop-store.json analytics-logs.json; do
-    if [ -f "$BACKUP_DIR/$f" ]; then
-      cp -f "$BACKUP_DIR/$f" "$REPO_DIR/bio-link/data/$f"
+    if [ -f "$BACKUP_TMP_DIR/$f" ]; then
+      cp -f "$BACKUP_TMP_DIR/$f" "$BIOLINK_DATA_DIR/$f"
     fi
   done
 
   install_global_shortcut
-  log_ok "Da keo ma nguon moi nhat thanh cong!"
+  log_ok "Da keo ma nguon moi nhat tu nhanh '${cur_branch}' thanh cong!"
 }
 
 # ------------------------------------------------------------------------------
 # Step 2: Ensure Docker network `profile-net` & `file-storage` container
 # ------------------------------------------------------------------------------
 ensure_infra_and_storage() {
+  ensure_docker_available
+  ensure_storage_api_key
   docker network create "$NETWORK_NAME" >/dev/null 2>&1 || true
 
   if [ ! -d "$STORAGE_DIR/bio-link" ] || [ ! -d "$STORAGE_DIR/pofology" ]; then
@@ -99,10 +91,22 @@ ensure_infra_and_storage() {
     fi
   fi
 
-  if docker ps --format '{{.Names}}' | grep -q '^file-storage$'; then
+  local need_recreate=0
+  if docker ps -a --format '{{.Names}}' | grep -q '^file-storage$'; then
+    local running_key
+    running_key="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' file-storage 2>/dev/null | grep '^STORAGE_API_KEY=' | cut -d'=' -f2- || true)"
+    if [ "$running_key" != "$STORAGE_API_KEY" ]; then
+      log_info "Phat hien STORAGE_API_KEY thay doi -> dang cap nhat container 'file-storage'..."
+      need_recreate=1
+    fi
+  else
+    need_recreate=1
+  fi
+
+  if [ "$need_recreate" = "0" ] && docker ps --format '{{.Names}}' | grep -q '^file-storage$'; then
     docker network connect "$NETWORK_NAME" file-storage >/dev/null 2>&1 || true
     log_ok "Container 'file-storage' dang hoat dong tot (port 3010)."
-  elif docker ps -a --format '{{.Names}}' | grep -q '^file-storage$'; then
+  elif [ "$need_recreate" = "0" ] && docker ps -a --format '{{.Names}}' | grep -q '^file-storage$'; then
     log_info "Dang bat lai container 'file-storage'..."
     docker start file-storage >/dev/null
     docker network connect "$NETWORK_NAME" file-storage >/dev/null 2>&1 || true
@@ -112,6 +116,7 @@ ensure_infra_and_storage() {
     cd "$REPO_DIR/file-storage"
     docker build -t file-storage:latest .
     docker rm -f file-storage >/dev/null 2>&1 || true
+    mkdir -p "$STORAGE_DIR"
     docker run -d \
       --name file-storage \
       --restart unless-stopped \
@@ -119,43 +124,39 @@ ensure_infra_and_storage() {
       --memory 32m \
       -p 127.0.0.1:3010:3010 \
       -v "$STORAGE_DIR:/storage" \
-      -e STORAGE_API_KEY="$STORAGE_API_KEY" \
+      -e "STORAGE_API_KEY=${STORAGE_API_KEY}" \
       file-storage:latest >/dev/null
     log_ok "Da khoi chay 'file-storage' tai 127.0.0.1:3010."
   fi
 }
 
 # ------------------------------------------------------------------------------
-# HTTP readiness check helper
-# ------------------------------------------------------------------------------
-wait_for_http() {
-  local name="$1"
-  local url="$2"
-  local retries=18
-  log_info "Dang kiem tra phan hoi cua $name ($url)..."
-  for ((i = 1; i <= retries; i++)); do
-    local code
-    code=$(curl -s -o /dev/null -w "%{http_code}" "$url" || echo "000")
-    if [ "$code" = "200" ] || [ "$code" = "301" ] || [ "$code" = "302" ] || [ "$code" = "307" ]; then
-      log_ok "$name da san sang phuc vu! (HTTP $code)"
-      return 0
-    fi
-    sleep 1
-  done
-  log_warn "$name dang khoi dong, kiem tra log bang: docker logs --tail 30 $name"
-}
-
-# ------------------------------------------------------------------------------
-# Project: datnguyentien.online (pofology -> container `portfolio`, port 3000)
+# Project: datnguyentien (pofology -> container `portfolio`, port 3000)
 # ------------------------------------------------------------------------------
 deploy_datnguyentien() {
+  ensure_docker_available
+  ensure_storage_api_key
+
+  if [ ! -f "$POFOLOGY_ENV" ]; then
+    log_warn "Chua co file cau hinh $POFOLOGY_ENV (DB & tai khoan Admin cho datnguyentien)."
+    read -rp "-> Ban co muon cau hinh DB & Admin cho datnguyentien ngay bay gio khong? (y/n): " cfg_now
+    if [[ "$cfg_now" =~ ^[Yy]$ ]]; then
+      configure_pofology_db_and_auth
+    fi
+  fi
+
   echo ""
   echo "=================================================================="
-  log_info "BAT DAU BUILD DU AN: datnguyentien.online (pofology)"
+  log_info "BAT DAU BUILD DU AN: datnguyentien (pofology :3000)"
   echo "=================================================================="
   cd "$REPO_DIR/pofology"
+  mkdir -p "$POFOLOGY_DATA_DIR"
+  run_root chown -R 1000:1000 "$POFOLOGY_DATA_DIR" 2>/dev/null || chmod 775 "$POFOLOGY_DATA_DIR" 2>/dev/null || true
 
   docker build -t portfolio:latest .
+
+  local env_args=()
+  [ -f "$POFOLOGY_ENV" ] && env_args=("--env-file" "$POFOLOGY_ENV")
 
   docker rm -f portfolio >/dev/null 2>&1 || true
   docker run -d \
@@ -163,24 +164,41 @@ deploy_datnguyentien() {
     --restart unless-stopped \
     --network "$NETWORK_NAME" \
     -p 127.0.0.1:3000:3000 \
-    -e FILE_SERVER_URL="http://file-storage:3010" \
-    -e STORAGE_API_KEY="$STORAGE_API_KEY" \
+    -v "$POFOLOGY_DATA_DIR:/app/data" \
+    "${env_args[@]}" \
+    -e "FILE_SERVER_URL=http://file-storage:3010" \
+    -e "STORAGE_API_KEY=${STORAGE_API_KEY}" \
     portfolio:latest >/dev/null
 
-  wait_for_http "datnguyentien (portfolio)" "http://127.0.0.1:3000"
+  wait_for_http "datnguyentien (portfolio)" "http://127.0.0.1:3000" 30 || true
 }
 
 # ------------------------------------------------------------------------------
-# Project: bio-link / na2hand.com (bio-link -> container `bio-link`, port 3005)
+# Project: bio-link / na2hand (bio-link -> container `bio-link`, port 3005)
 # ------------------------------------------------------------------------------
 deploy_biolink() {
+  ensure_docker_available
+  ensure_storage_api_key
+
+  if [ ! -f "$BIOLINK_ENV" ]; then
+    log_warn "Chua co file cau hinh $BIOLINK_ENV (DB & tai khoan Admin cho bio-link)."
+    read -rp "-> Ban co muon cau hinh DB & Admin cho bio-link ngay bay gio khong? (y/n): " cfg_now
+    if [[ "$cfg_now" =~ ^[Yy]$ ]]; then
+      configure_biolink_db_and_auth
+    fi
+  fi
+
   echo ""
   echo "=================================================================="
-  log_info "BAT DAU BUILD DU AN: bio-link & Shop (na2hand.com)"
+  log_info "BAT DAU BUILD DU AN: bio-link & Shop (na2hand :3005)"
   echo "=================================================================="
   cd "$REPO_DIR/bio-link"
+  mkdir -p "$BIOLINK_DATA_DIR" "$BIOLINK_UPLOADS_DIR"
 
   docker build -t bio-link:latest .
+
+  local env_args=()
+  [ -f "$BIOLINK_ENV" ] && env_args=("--env-file" "$BIOLINK_ENV")
 
   docker rm -f bio-link >/dev/null 2>&1 || true
   docker run -d \
@@ -188,71 +206,43 @@ deploy_biolink() {
     --restart unless-stopped \
     --network "$NETWORK_NAME" \
     -p 127.0.0.1:3005:3005 \
-    -v "$REPO_DIR/bio-link/data:/app/data" \
-    -v "$REPO_DIR/bio-link/uploads:/app/uploads" \
-    -e FILE_SERVER_URL="http://file-storage:3010" \
-    -e STORAGE_API_KEY="$STORAGE_API_KEY" \
+    -v "$BIOLINK_DATA_DIR:/app/data" \
+    -v "$BIOLINK_UPLOADS_DIR:/app/uploads" \
+    "${env_args[@]}" \
+    -e "FILE_SERVER_URL=http://file-storage:3010" \
+    -e "STORAGE_API_KEY=${STORAGE_API_KEY}" \
     bio-link:latest >/dev/null
 
-  wait_for_http "bio-link (na2hand.com)" "http://127.0.0.1:3005"
+  wait_for_http "bio-link (na2hand)" "http://127.0.0.1:3005" 25 || true
 }
 
 # ------------------------------------------------------------------------------
-# 9ROUTER AI GATEWAY MANAGER (START / STOP / RESTART / UPDATE / BACKUP / RESTORE)
+# 9ROUTER AI GATEWAY MANAGER (USER-ENTERED INITIAL_PASSWORD - NEVER AUTO-SET!)
 # ------------------------------------------------------------------------------
-gen_random_hex() {
-  local bytes="${1:-32}"
-  if command -v openssl >/dev/null 2>&1; then
-    openssl rand -hex "$bytes"
-  else
-    od -An -N "$bytes" -tx1 /dev/urandom | tr -d ' \n'
-  fi
-}
-
-read_env_val() {
-  local file="$1"
-  local key="$2"
-  local fallback="$3"
-  if [ -f "$file" ]; then
-    local val
-    val=$(grep -E "^${key}=" "$file" | tail -n 1 | cut -d'=' -f2- | tr -d '"\r' || true)
-    if [ -n "$val" ]; then
-      echo "$val"
-      return 0
-    fi
-  fi
-  echo "$fallback"
-}
-
-get_9router_state_label() {
-  if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${NINE_ROUTER_CONTAINER}$"; then
-    echo -e "${GREEN}[RUNNING] Dang hoat dong${NC}"
-  elif docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^${NINE_ROUTER_CONTAINER}$"; then
-    echo -e "${YELLOW}[STOPPED] Da tat (con container & data)${NC}"
-  else
-    echo -e "${RED}[NOT INSTALLED] Chua khoi tao${NC}"
-  fi
-}
-
 ensure_9router_env() {
   mkdir -p "$NINE_ROUTER_DATA_DIR" "$NINE_ROUTER_BACKUP_DIR"
 
   if [ ! -f "$NINE_ROUTER_ENV" ]; then
-    log_info "Chua co file cau hinh $NINE_ROUTER_ENV -> dang tu tao kem khoa bi mat ngau nhien..."
-    local jwt_secret api_key_secret machine_salt init_pass
-    jwt_secret="$(gen_random_hex 32)"
-    api_key_secret="$(gen_random_hex 32)"
-    machine_salt="$(gen_random_hex 16)"
-    init_pass="9R_$(gen_random_hex 6)"
+    echo ""
+    echo "+------------------------------------------------------------------+"
+    echo "|         CAU HINH LAN DAU 9ROUTER (NGUOI DUNG TU DAT MAT KHAU)    |"
+    echo "+------------------------------------------------------------------+"
+    local init_pass jwt_secret api_key_secret machine_salt
+    prompt_secret_confirm init_pass "Mat khau dang nhap 9Router (INITIAL_PASSWORD)" ""
+    prompt_crypto_secret jwt_secret "JWT_SECRET (9Router)" "" 32
+    prompt_crypto_secret api_key_secret "API_KEY_SECRET (9Router)" "" 32
+    prompt_crypto_secret machine_salt "MACHINE_ID_SALT (9Router)" "" 16
+
+    local ram_mb mem_limit="512m"
+    ram_mb="$(get_total_ram_mb)"
+    if [ "$ram_mb" -le 1200 ]; then
+      mem_limit="384m"
+    fi
 
     if [ -f "$NINE_ROUTER_ENV_EXAMPLE" ]; then
       cp "$NINE_ROUTER_ENV_EXAMPLE" "$NINE_ROUTER_ENV"
-      sed -i "s|^JWT_SECRET=.*|JWT_SECRET=${jwt_secret}|" "$NINE_ROUTER_ENV"
-      sed -i "s|^API_KEY_SECRET=.*|API_KEY_SECRET=${api_key_secret}|" "$NINE_ROUTER_ENV"
-      sed -i "s|^MACHINE_ID_SALT=.*|MACHINE_ID_SALT=${machine_salt}|" "$NINE_ROUTER_ENV"
-      sed -i "s|^INITIAL_PASSWORD=.*|INITIAL_PASSWORD=${init_pass}|" "$NINE_ROUTER_ENV"
     else
-      cat > "$NINE_ROUTER_ENV" <<EOF
+      cat > "$NINE_ROUTER_ENV" <<'EOF'
 NINE_ROUTER_IMAGE=decolua/9router:latest
 NINE_ROUTER_BIND_HOST=127.0.0.1
 NINE_ROUTER_PORT=20128
@@ -261,25 +251,26 @@ NODE_ENV=production
 PORT=20128
 HOSTNAME=0.0.0.0
 DATA_DIR=/app/data
-JWT_SECRET=${jwt_secret}
-API_KEY_SECRET=${api_key_secret}
-MACHINE_ID_SALT=${machine_salt}
-INITIAL_PASSWORD=${init_pass}
 REQUIRE_API_KEY=true
 AUTH_COOKIE_SECURE=false
 BASE_URL=http://localhost:20128
 NEXT_PUBLIC_BASE_URL=http://localhost:20128
 EOF
     fi
+
+    upsert_env_file "$NINE_ROUTER_ENV" "NINE_ROUTER_MEMORY" "$mem_limit"
+    upsert_env_file "$NINE_ROUTER_ENV" "JWT_SECRET" "$jwt_secret"
+    upsert_env_file "$NINE_ROUTER_ENV" "API_KEY_SECRET" "$api_key_secret"
+    upsert_env_file "$NINE_ROUTER_ENV" "MACHINE_ID_SALT" "$machine_salt"
+    upsert_env_file "$NINE_ROUTER_ENV" "INITIAL_PASSWORD" "$init_pass"
     chmod 600 "$NINE_ROUTER_ENV"
-    log_ok "Da tao file bi mat $NINE_ROUTER_ENV (chmod 600)."
-    log_warn "Mat khau dang nhap lan dau (INITIAL_PASSWORD): ${init_pass}"
-    log_warn "Ban co the xem/sua bat ky luc nao trong: $NINE_ROUTER_ENV"
+    log_ok "Da tao $NINE_ROUTER_ENV (chmod 600) voi mat khau do ban tu dat."
   fi
 }
 
 run_9router_container() {
   local force_pull="${1:-0}"
+  ensure_docker_available
   ensure_9router_env
   docker network create "$NETWORK_NAME" >/dev/null 2>&1 || true
 
@@ -308,7 +299,7 @@ run_9router_container() {
     --env-file "$NINE_ROUTER_ENV" \
     "$img" >/dev/null
 
-  wait_for_http "9router" "http://127.0.0.1:${host_port}"
+  wait_for_http "9router" "http://127.0.0.1:${host_port}" 30 || true
   log_ok "9Router dang lang nghe tai ${bind_host}:${host_port} (RAM limit: ${mem_limit})."
 }
 
@@ -317,6 +308,7 @@ start_9router() {
   echo "=================================================================="
   log_info "KHOI CHAY CONTAINER: 9Router AI Gateway"
   echo "=================================================================="
+  ensure_docker_available
   ensure_9router_env
   if docker ps --format '{{.Names}}' | grep -q "^${NINE_ROUTER_CONTAINER}$"; then
     log_ok "Container '9router' dang chay san roi! (Dung 'restart' neu vua sua .env)"
@@ -328,7 +320,7 @@ start_9router() {
     log_info "Dang bat lai container '9router' dang tam dung..."
     docker start "$NINE_ROUTER_CONTAINER" >/dev/null
     docker network connect "$NETWORK_NAME" "$NINE_ROUTER_CONTAINER" >/dev/null 2>&1 || true
-    wait_for_http "9router" "http://127.0.0.1:${host_port}"
+    wait_for_http "9router" "http://127.0.0.1:${host_port}" 25 || true
   else
     run_9router_container 0
   fi
@@ -336,10 +328,11 @@ start_9router() {
 
 stop_9router() {
   echo ""
+  ensure_docker_available
   log_info "Dang tat chu dong container '9router' (giu nguyen 100% data & .env)..."
   if docker ps --format '{{.Names}}' | grep -q "^${NINE_ROUTER_CONTAINER}$"; then
     docker stop -t 10 "$NINE_ROUTER_CONTAINER" >/dev/null
-    log_ok "Da tat '9router'. Bat lai bat ky luc nao bang: bash deploy.sh 9router start"
+    log_ok "Da tat '9router'. Bat lai bat ky luc nao bang: deploy 9router start"
   elif docker ps -a --format '{{.Names}}' | grep -q "^${NINE_ROUTER_CONTAINER}$"; then
     log_warn "Container '9router' hien da o trang thai tat."
   else
@@ -363,12 +356,12 @@ update_9router() {
 status_9router() {
   echo ""
   echo "=================================================================="
-  echo -e "TRANG THAI 9ROUTER: $(get_9router_state_label)"
+  echo -e "TRANG THAI 9ROUTER: $(container_state_label "$NINE_ROUTER_CONTAINER")"
   echo "=================================================================="
-  if docker ps -a --format '{{.Names}}' | grep -q "^${NINE_ROUTER_CONTAINER}$"; then
+  if command -v docker >/dev/null 2>&1 && docker ps -a --format '{{.Names}}' | grep -q "^${NINE_ROUTER_CONTAINER}$"; then
     docker ps -a --filter "name=^/${NINE_ROUTER_CONTAINER}$" --format "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}"
   fi
-  if docker ps --format '{{.Names}}' | grep -q "^${NINE_ROUTER_CONTAINER}$"; then
+  if command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' | grep -q "^${NINE_ROUTER_CONTAINER}$"; then
     echo ""
     docker stats --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}" "$NINE_ROUTER_CONTAINER"
     echo ""
@@ -377,11 +370,12 @@ status_9router() {
   fi
   if [ -d "$NINE_ROUTER_DATA_DIR" ]; then
     echo ""
-    log_info "Dung luong du lieu ben vung ($NINE_ROUTER_DATA_DIR): $(du -sh "$NINE_ROUTER_DATA_DIR" 2>/dev/null | awk '{print $1}')"
+    log_info "Dung luong du lieu ($NINE_ROUTER_DATA_DIR): $(du -sh "$NINE_ROUTER_DATA_DIR" 2>/dev/null | awk '{print $1}')"
   fi
 }
 
 logs_9router() {
+  ensure_docker_available
   if ! docker ps -a --format '{{.Names}}' | grep -q "^${NINE_ROUTER_CONTAINER}$"; then
     log_err "Container '9router' chua ton tai."
     return 1
@@ -406,23 +400,16 @@ backup_9router() {
   archive_path="$NINE_ROUTER_BACKUP_DIR/9router-backup-${ts}.tar.gz"
   stage_dir="$(mktemp -d /tmp/9router-backup-XXXXXX)"
 
-  # Pause 1-2s so SQLite flushes WAL cleanly before archiving
-  if docker ps --format '{{.Names}}' | grep -q "^${NINE_ROUTER_CONTAINER}$"; then
+  if command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' | grep -q "^${NINE_ROUTER_CONTAINER}$"; then
     was_running=1
     log_info "Tam dung nhe 9router (~2 giay) de dam bao file SQLite toan ven khi nen..."
     docker stop -t 10 "$NINE_ROUTER_CONTAINER" >/dev/null
   fi
 
   mkdir -p "$stage_dir/data"
-  if [ -d "$NINE_ROUTER_DATA_DIR" ]; then
-    cp -a "$NINE_ROUTER_DATA_DIR/." "$stage_dir/data/"
-  fi
-  if [ -f "$NINE_ROUTER_ENV" ]; then
-    cp -a "$NINE_ROUTER_ENV" "$stage_dir/.env"
-  fi
-  if [ -f "/etc/nginx/sites-available/9router" ]; then
-    cp -a "/etc/nginx/sites-available/9router" "$stage_dir/nginx-9router.conf" 2>/dev/null || true
-  fi
+  [ -d "$NINE_ROUTER_DATA_DIR" ] && cp -a "$NINE_ROUTER_DATA_DIR/." "$stage_dir/data/"
+  [ -f "$NINE_ROUTER_ENV" ] && cp -a "$NINE_ROUTER_ENV" "$stage_dir/.env"
+  [ -f "/etc/nginx/sites-available/9router" ] && cp -a "/etc/nginx/sites-available/9router" "$stage_dir/nginx-9router.conf" 2>/dev/null || true
 
   cat > "$stage_dir/backup-meta.txt" <<EOF
 created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -443,12 +430,6 @@ EOF
   size_h="$(du -sh "$archive_path" | awk '{print $1}')"
   log_ok "Dong goi thanh cong! File backup duy nhat (${size_h}):"
   echo -e "  ${GREEN}${archive_path}${NC}"
-  echo ""
-  log_info "Cach chuyen sang server moi khong can cau hinh lai tu dau:"
-  echo "  1. Copy file backup nay ve may hoac sang server moi:"
-  echo "     scp root@<IP_SERVER_CU>:${archive_path} ./"
-  echo "  2. Tren server moi chay dung 1 lenh:"
-  echo "     bash deploy.sh 9router restore /duong/dan/toi/$(basename "$archive_path")"
 }
 
 restore_9router() {
@@ -471,14 +452,8 @@ restore_9router() {
     return 1
   fi
 
-  echo ""
-  echo "=================================================================="
-  log_info "KHOI PHUC TOAN BO 9ROUTER TU: $archive_path"
-  echo "=================================================================="
-
   mkdir -p "$NINE_ROUTER_DATA_DIR" "$NINE_ROUTER_BACKUP_DIR"
-
-  if docker ps --format '{{.Names}}' | grep -q "^${NINE_ROUTER_CONTAINER}$"; then
+  if command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' | grep -q "^${NINE_ROUTER_CONTAINER}$"; then
     docker stop -t 10 "$NINE_ROUTER_CONTAINER" >/dev/null
   fi
 
@@ -504,7 +479,7 @@ restore_9router() {
   fi
   rm -rf "$tmp_restore"
 
-  log_ok "Da khoi phuc nguyen trang 9router/data & 9router/.env (giu nguyen API Key, OAuth Token, Combo & Mat khau)."
+  log_ok "Da khoi phuc nguyen trang 9router/data & 9router/.env."
   run_9router_container 0
 }
 
@@ -517,7 +492,7 @@ manage_9router_menu() {
     echo "+------------------------------------------------------------------+"
     echo "|             QUAN LY 9ROUTER AI GATEWAY (DOCKER)                  |"
     echo "+------------------------------------------------------------------+"
-    echo -e "  Trang thai: $(get_9router_state_label)"
+    echo -e "  Trang thai: $(container_state_label "$NINE_ROUTER_CONTAINER")"
     echo "+------------------------------------------------------------------+"
     echo "|  1) Bat / Cai dat lan dau 9Router     (start)                    |"
     echo "|  2) Tat chu dong 9Router              (stop - giu nguyen data)   |"
@@ -543,35 +518,106 @@ manage_9router_menu() {
     8|restore|import) restore_9router "$arg" ;;
     0|exit|quit)      log_info "Da thoat menu 9Router." ;;
     *)
-      log_err "Lenh 9router khong hop le: '$sub' (ho tro: start|stop|restart|update|status|logs|backup|restore)."
-      exit 1
+      log_err "Lenh 9router khong hop le: '$sub'"
+      return 1
       ;;
   esac
 }
 
-# Ensure global shortcut is ready
+# ------------------------------------------------------------------------------
+# Option 12: Guided Full VPS Migration Setup Wizard (A-Z)
+# ------------------------------------------------------------------------------
+run_new_vps_wizard() {
+  echo ""
+  echo "+------------------------------------------------------------------+"
+  echo "|        WIZARD CAI DAT TOAN BO HE THONG TREN VPS MOI (A -> Z)     |"
+  echo "+------------------------------------------------------------------+"
+  echo "  Quy trinh 6 buoc:"
+  echo "    Buoc 1: Cai dat moi truong (Docker, Nginx, Certbot, Swap, UFW)"
+  echo "    Buoc 2: Tuy chon cai MongoDB Docker (mount ra ngoai, tu dat pass)"
+  echo "    Buoc 3: Cau hinh DB, Tai khoan Admin & tu dong Seed Master Data"
+  echo "    Buoc 4: Build & khoi chay web (file-storage, bio-link, portfolio) + 9Router"
+  echo "    Buoc 5: Gan Domain, Nginx & SSL cho tung du an"
+  echo "    Buoc 6: Kiem tra suc khoe toan he thong"
+  echo "+------------------------------------------------------------------+"
+
+  echo ""
+  log_info "[BUOC 1/6] Cai dat moi truong he dieu hanh..."
+  run_bootstrap
+
+  echo ""
+  log_info "[BUOC 2/6] Cai dat MongoDB Docker tren VPS nay..."
+  read -rp "-> Ban co muon cai dat & chay MongoDB Local (Docker) ngay khong? (y/n): " use_local_mongo
+  if [[ "$use_local_mongo" =~ ^[Yy]$ ]]; then
+    start_mongo
+  else
+    log_info "Bo qua MongoDB Local (ban co the dung MongoDB Atlas/ngoai o Buoc 3)."
+  fi
+
+  echo ""
+  log_info "[BUOC 3/6] Cau hinh Database, Tai khoan Admin & Seed Master Data..."
+  manage_db_config_menu all
+
+  echo ""
+  log_info "[BUOC 4/6] Build & khoi chay cac du an Docker..."
+  ensure_infra_and_storage
+  deploy_biolink
+  deploy_datnguyentien
+
+  read -rp "-> Ban co muon cai dat & bat them 9Router AI Gateway khong? (y/n): " want_9r
+  if [[ "$want_9r" =~ ^[Yy]$ ]]; then
+    start_9router
+  fi
+
+  echo ""
+  log_info "[BUOC 5/6] Cau hinh Domain, Nginx & SSL cho tung du an..."
+  read -rp "-> Ban co muon gan Domain & cau hinh Nginx/SSL ngay khong? (y/n): " want_nx
+  if [[ "$want_nx" =~ ^[Yy]$ ]]; then
+    manage_nginx_ssl_menu all
+  fi
+
+  echo ""
+  echo "=================================================================="
+  log_ok "[BUOC 6/6] TONG KET & KIEM TRA SUC KHOE HE THONG"
+  echo "=================================================================="
+  docker ps -a --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+  echo ""
+  free -h
+  echo ""
+  show_nginx_summary
+}
+
+# Ensure global shortcuts (`deploy`, `deploy.sh`, `clean-vps`) are ready
 install_global_shortcut
 
 # ------------------------------------------------------------------------------
-# Main Menu (Or pass argument: 1 / 2 / 3 / 4 / 5 / 6 / pull / 9router <cmd>)
+# Main Menu / Direct CLI Dispatcher
 # ------------------------------------------------------------------------------
 CHOICE="${1:-}"
 
 if [ -z "$CHOICE" ]; then
   echo ""
   echo "+------------------------------------------------------------------+"
-  echo "|         TRINH QUAN LY BUILD & DEPLOY DOCKER TREN VPS             |"
+  echo "|       TRINH QUAN LY BUILD, DEPLOY & MIGRATION VPS ALL-IN-ONE     |"
   echo "+------------------------------------------------------------------+"
   echo "|  1) Build & chay CA 2 DU AN web (datnguyentien + bio-link)       |"
-  echo "|  2) Chi build du an datnguyentien (datnguyentien.online :3000)   |"
-  echo "|  3) Chi build du an bio-link      (na2hand.com          :3005)   |"
+  echo "|  2) Chi build du an datnguyentien (pofology :3000)               |"
+  echo "|  3) Chi build du an bio-link      (na2hand  :3005)               |"
   echo "|  4) Don dep file rac & toi uu dung luong o cung VPS              |"
   echo "|  5) Quan ly 9Router (Start/Stop/Restart/Update/Backup/Restore)   |"
   echo "|  6) Keo code & cap nhat deploy.sh moi nhat tu GitHub (git pull)  |"
+  echo "+------------------------------------------------------------------+"
+  echo "|  7) Cai dat day du moi truong VPS moi (Docker/Nginx/SSL/Swap/UFW)|"
+  echo "|  8) Cai dat & Quan ly MongoDB Docker (mount ra ngoai, tu set MK) |"
+  echo "|  9) Chon Database, Tai khoan Admin & tu dong Seed Master Data    |"
+  echo "| 10) Cau hinh Domain, Nginx & SSL cho tung du an                  |"
+  echo "| 11) Sao luu & Khoi phuc toan he thong (Full Migration Backup)    |"
+  echo "| 12) Wizard: Cai dat VPS moi tu A -> Z (huong dan tung buoc)      |"
   echo "|  0) Thoat                                                        |"
   echo "+------------------------------------------------------------------+"
-  echo -e "  Trang thai 9Router: $(get_9router_state_label)"
-  read -rp "-> Nhap lua chon cua ban (1 / 2 / 3 / 4 / 5 / 6 / 0): " CHOICE
+  echo -e "  MongoDB : $(container_state_label "$MONGO_CONTAINER")"
+  echo -e "  9Router : $(container_state_label "$NINE_ROUTER_CONTAINER")"
+  read -rp "-> Nhap lua chon cua ban (1-12 / 0): " CHOICE
 fi
 
 case "$CHOICE" in
@@ -591,7 +637,7 @@ case "$CHOICE" in
     ensure_infra_and_storage
     deploy_biolink
     ;;
-  4)
+  4|clean)
     pull_latest_code
     bash "$REPO_DIR/clean-server.sh"
     exit 0
@@ -604,17 +650,41 @@ case "$CHOICE" in
     pull_latest_code
     exit 0
     ;;
-  0)
+  7|bootstrap|init)
+    run_bootstrap
+    exit 0
+    ;;
+  8|mongo|mongodb)
+    manage_mongo_menu "${2:-}" "${3:-}"
+    exit 0
+    ;;
+  9|db|seed)
+    manage_db_config_menu "${2:-}"
+    exit 0
+    ;;
+  10|nginx|ssl|domain)
+    manage_nginx_ssl_menu "${2:-}"
+    exit 0
+    ;;
+  11|backup|migration)
+    manage_full_backup_menu "${2:-}" "${3:-}"
+    exit 0
+    ;;
+  12|wizard)
+    run_new_vps_wizard
+    exit 0
+    ;;
+  0|exit|quit)
     log_info "Da huy thao tac."
     exit 0
     ;;
   *)
-    log_err "Lua chon khong hop le: '$CHOICE'. Vui long chon 1-6, 0 hoac '9router <lenh>'."
+    log_err "Lua chon khong hop le: '$CHOICE'. Vui long chon 1-12, 0 hoac dung lenh nhanh (mongo|db|nginx|9router|backup|wizard)."
     exit 1
     ;;
 esac
 
-# Prune dangling images and cap build cache to 512MB
+# Prune dangling images and cap build cache to 512MB after web deploys
 docker image prune -f >/dev/null 2>&1 || true
 docker builder prune -f --keep-storage=512m >/dev/null 2>&1 || true
 

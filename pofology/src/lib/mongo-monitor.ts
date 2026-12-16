@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import getConnectedClient, { getDatabase } from './mongodb';
+import getConnectedClient, { getDatabase, getMongoDbName, getMongoHostDisplay } from './mongodb';
 
 export interface MongoMonitorSettings {
   telegramBotToken: string;
@@ -264,37 +264,62 @@ export async function getMongoClusterHealth(): Promise<MongoClusterHealth> {
     await db.command({ ping: 1 });
     const latencyMs = Date.now() - start;
 
-    const adminDb = db.admin();
-    const listDbResult = await adminDb.listDatabases();
-
     const databases: DbStorageItem[] = [];
     let totalUsedBytes = 0;
 
-    for (const d of listDbResult.databases || []) {
-      const sizeBytes = Number(d.sizeOnDisk || 0);
-      totalUsedBytes += sizeBytes;
+    try {
+      const adminDb = db.admin();
+      const listDbResult = await adminDb.listDatabases();
 
-      if (['admin', 'local', 'config'].includes(d.name)) {
-        continue;
-      }
+      for (const d of listDbResult.databases || []) {
+        const sizeBytes = Number(d.sizeOnDisk || 0);
+        totalUsedBytes += sizeBytes;
 
-      const collectionsInfo: Array<{ name: string; count: number }> = [];
-      try {
-        const targetDb = client ? client.db(d.name) : d.name === db.databaseName ? db : null;
-        if (targetDb) {
-          const cols = await targetDb.listCollections().toArray();
-          for (const c of cols.slice(0, 12)) {
-            const cnt = await targetDb.collection(c.name).estimatedDocumentCount();
-            collectionsInfo.push({ name: c.name, count: cnt });
+        if (['admin', 'local', 'config'].includes(d.name)) {
+          continue;
+        }
+
+        const collectionsInfo: Array<{ name: string; count: number }> = [];
+        try {
+          const targetDb = client ? client.db(d.name) : d.name === db.databaseName ? db : null;
+          if (targetDb) {
+            const cols = await targetDb.listCollections().toArray();
+            for (const c of cols.slice(0, 12)) {
+              const cnt = await targetDb.collection(c.name).estimatedDocumentCount();
+              collectionsInfo.push({ name: c.name, count: cnt });
+            }
           }
+        } catch {}
+
+        databases.push({
+          name: d.name,
+          sizeOnDiskBytes: sizeBytes,
+          sizeOnDiskMB: Number((sizeBytes / (1024 * 1024)).toFixed(2)),
+          empty: !!d.empty,
+          collections: collectionsInfo,
+        });
+      }
+    } catch {
+      // Fallback for DB-scoped least-privilege users (cannot run admin.listDatabases)
+      const collectionsInfo: Array<{ name: string; count: number }> = [];
+      let sizeBytes = 0;
+      try {
+        const stats = await db.stats();
+        sizeBytes = Number(stats?.storageSize || stats?.dataSize || 0);
+      } catch {}
+      try {
+        const cols = await db.listCollections().toArray();
+        for (const c of cols.slice(0, 12)) {
+          const cnt = await db.collection(c.name).estimatedDocumentCount();
+          collectionsInfo.push({ name: c.name, count: cnt });
         }
       } catch {}
-
+      totalUsedBytes = sizeBytes;
       databases.push({
-        name: d.name,
+        name: db.databaseName,
         sizeOnDiskBytes: sizeBytes,
         sizeOnDiskMB: Number((sizeBytes / (1024 * 1024)).toFixed(2)),
-        empty: !!d.empty,
+        empty: collectionsInfo.length === 0,
         collections: collectionsInfo,
       });
     }
@@ -337,7 +362,7 @@ export async function getMongoClusterHealth(): Promise<MongoClusterHealth> {
     return {
       connected: true,
       latencyMs,
-      clusterHost: 'mongodbdatnt.bc8xywz.mongodb.net',
+      clusterHost: getMongoHostDisplay(),
       currentDb: db.databaseName,
       freeTierLimitMB: FREE_TIER_LIMIT_MB,
       totalUsedBytes,
@@ -372,8 +397,8 @@ export async function getMongoClusterHealth(): Promise<MongoClusterHealth> {
     return {
       connected: false,
       latencyMs: Date.now() - start,
-      clusterHost: 'mongodbdatnt.bc8xywz.mongodb.net',
-      currentDb: 'signalr_chat',
+      clusterHost: getMongoHostDisplay(),
+      currentDb: getMongoDbName(),
       freeTierLimitMB: FREE_TIER_LIMIT_MB,
       totalUsedBytes: 0,
       totalUsedMB: 0,

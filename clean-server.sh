@@ -3,9 +3,13 @@ set -euo pipefail
 
 # ==============================================================================
 # SCRIPT DON DEP RAC & TOI UU DUNG LUONG VPS (UBUNTU + DOCKER) - PURE ASCII
-# An toan 100% cho cac container chinh (portfolio, bio-link, file-storage, 9router)
-# va toan bo du lieu nguoi dung (storage-data, bio-link/data, 9router/data, SSL, Nginx, Swap).
+# An toan 100% cho cac container chinh (portfolio, bio-link, file-storage,
+# mongodb, 9router) va toan bo du lieu nguoi dung (*.env, storage-data,
+# pofology/data, bio-link/data, mongo-data, 9router/data, backups, SSL, Nginx, Swap).
 # ==============================================================================
+
+SELF_PATH="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+REPO_DIR="$(cd "$(dirname "$SELF_PATH")" && pwd)"
 
 GREEN='\033[0;32m'
 CYAN='\033[0;36m'
@@ -25,7 +29,7 @@ BEFORE_HUMAN=$(df -h / | awk 'NR==2 {printf "Da dung: %s / %s (%s) -- Con trong:
 echo -e "${YELLOW}[INFO] Truoc khi don:${NC} $BEFORE_HUMAN"
 echo "------------------------------------------------------------------"
 
-# 1. Bao ve 3 container web chinh (khong tu bat 9router neu nguoi dung chu dong tat)
+# 1. Bao ve 3 container web chinh (khong tu bat 9router/mongodb neu nguoi dung chu dong tat)
 log_step "1/8. Dam bao 3 container web (file-storage, bio-link, portfolio) duoc giu nguyen..."
 for cname in file-storage bio-link portfolio; do
   if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^${cname}$"; then
@@ -38,10 +42,10 @@ if command -v pm2 >/dev/null 2>&1; then
   fi
 fi
 
-# 2. Don Docker BuildKit Cache, Container da dung (tru container gan nhan keep=true nhu 9router)
-log_step "2/8. Xoa Docker Build Cache, Image cu & Container rac (giu nguyen 9router du dang tat)..."
+# 2. Don Docker BuildKit Cache, Container da dung (tru container gan nhan keep=true nhu 9router & mongodb)
+log_step "2/8. Xoa Docker Build Cache, Image rac & Container rac (bao ve 9router & mongodb)..."
 docker container prune -f --filter "label!=keep=true" >/dev/null 2>&1 || true
-docker image prune -af >/dev/null 2>&1 || true
+docker image prune -f >/dev/null 2>&1 || true
 docker builder prune -af >/dev/null 2>&1 || true
 docker buildx prune -af >/dev/null 2>&1 || true
 docker network prune -f >/dev/null 2>&1 || true
@@ -62,7 +66,7 @@ if [ ! -f /etc/docker/daemon.json ]; then
 }
 EOF
 fi
-log_done "Da don sach Docker Build Cache & Image rac."
+log_done "Da don sach Docker Build Cache & Container rac (giu nguyen image cua container keep=true)."
 
 # 3. Don Systemd Journal Logs & khoa tran 40MB
 log_step "3/8. Thu gon Systemd Journal Logs (/var/log/journal) & khoa tran 40MB..."
@@ -90,15 +94,15 @@ find /var/log/nginx -type f -name "*.log" -size +10M -exec truncate -s 0 {} + 2>
 log_done "Da lam sach /var/log."
 
 # 5. Xoa thu muc trung lap & node_modules/.next thua ngoai Docker
-log_step "5/8. Xoa thu muc trung (/root/MyProfileClone) & node_modules/.next thua ngoai Docker..."
-if [ -d /root/MyProfileClone ] && [ -d /var/www/MyProfileClone ]; then
+log_step "5/8. Xoa node_modules/.next thua ngoai Docker..."
+if [ "$REPO_DIR" != "/root/MyProfileClone" ] && [ -d /root/MyProfileClone ] && [ -d "$REPO_DIR" ]; then
   rm -rf /root/MyProfileClone
 fi
-rm -rf /var/www/MyProfileClone/pofology/node_modules \
-       /var/www/MyProfileClone/pofology/.next \
-       /var/www/MyProfileClone/bio-link/node_modules \
-       /var/www/MyProfileClone/bio-link/browser-tools/playwright-sync/node_modules 2>/dev/null || true
-log_done "Da xoa thu muc trung & thu vien thua tren host."
+rm -rf "$REPO_DIR/pofology/node_modules" \
+       "$REPO_DIR/pofology/.next" \
+       "$REPO_DIR/bio-link/node_modules" \
+       "$REPO_DIR/bio-link/browser-tools/playwright-sync/node_modules" 2>/dev/null || true
+log_done "Da xoa thu vien thua tren host."
 
 # 6. Xoa bo nho dem npm / yarn / cache / tmp
 log_step "6/8. Don cache (/root/.npm, /root/.yarn, /root/.cache, /tmp)..."
@@ -124,13 +128,11 @@ log_done "Da don sach APT & goi thua."
 
 # 8. Nen gon .git & cai dat lenh tat `clean-vps`
 log_step "8/8. Toi uu thu muc .git va cai dat lenh nhanh 'clean-vps'..."
-if [ -d /var/www/MyProfileClone/.git ]; then
-  git -C /var/www/MyProfileClone gc --prune=now --quiet >/dev/null 2>&1 || true
+if [ -d "$REPO_DIR/.git" ]; then
+  git -C "$REPO_DIR" gc --prune=now --quiet >/dev/null 2>&1 || true
 fi
-if [ -f /var/www/MyProfileClone/clean-server.sh ]; then
-  chmod +x /var/www/MyProfileClone/clean-server.sh
-  ln -sf /var/www/MyProfileClone/clean-server.sh /usr/local/bin/clean-vps 2>/dev/null || true
-fi
+chmod +x "$REPO_DIR/clean-server.sh" 2>/dev/null || true
+ln -sf "$REPO_DIR/clean-server.sh" /usr/local/bin/clean-vps 2>/dev/null || true
 sync
 
 AFTER_KB=$(df -k / | awk 'NR==2 {print $3}')
@@ -144,4 +146,4 @@ echo "------------------------------------------------------------------"
 echo -e "${GREEN}[OK] Sau khi don :${NC} $AFTER_HUMAN"
 echo -e "${GREEN}[OK] Da giai phong:${NC} ${FREED_MB} MB (~${FREED_GB} GB) dung luong o cung!"
 echo "=================================================================="
-docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+docker ps -a --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"

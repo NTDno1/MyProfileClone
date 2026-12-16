@@ -71,11 +71,14 @@ app.get('/favicon.ico', (req, res) => {
 // Static assets
 app.use(express.static(path.join(__dirname, 'public')));
 
-// --- MONGODB ATLAS CONNECTION (Dedicated Database `na2hand_shop` - Separated from Pofology!) ---
+// --- MONGODB CONNECTION (Supports Local Docker MongoDB or Atlas via .env) ---
+const ENV_MONGO_URI = (process.env.MONGODB_URI || '').trim();
+const ENV_DB_NAME = (process.env.MONGODB_DB || '').trim();
+const MONGODB_FORCE_ENV = String(process.env.MONGODB_FORCE_ENV || '').toLowerCase() === 'true';
 const DEFAULT_MONGO_URI =
-  process.env.MONGODB_URI ||
+  ENV_MONGO_URI ||
   'mongodb+srv://datt19112001_db_user:1@mongodbdatnt.bc8xywz.mongodb.net/?retryWrites=true&w=majority';
-const DEFAULT_DB_NAME = process.env.MONGODB_DB || 'na2hand_shop';
+const DEFAULT_DB_NAME = ENV_DB_NAME || 'na2hand_shop';
 
 let mongoClient = null;
 let mongoDb = null;
@@ -83,6 +86,9 @@ let mongoConnected = false;
 let mongoErrorMsg = '';
 
 function loadMongoSettings() {
+  if (MONGODB_FORCE_ENV && ENV_MONGO_URI) {
+    return { uri: ENV_MONGO_URI, dbName: DEFAULT_DB_NAME };
+  }
   try {
     if (fs.existsSync(MONGO_SETTINGS_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(MONGO_SETTINGS_FILE, 'utf8'));
@@ -125,7 +131,8 @@ async function initMongoConnection(customUri, customDbName) {
     mongoDb = mongoClient.db(dbName);
     mongoConnected = true;
     mongoErrorMsg = '';
-    console.log(`✅ [MongoDB Atlas] Đã kết nối tới database riêng "${dbName}" (tách biệt hoàn toàn khỏi Pofology)`);
+    const mongoKind = /^mongodb\+srv:\/\//i.test(uri) ? 'MongoDB Atlas' : 'MongoDB';
+    console.log(`[${mongoKind}] Connected to database "${dbName}"`);
 
     // Sync Bio config between MongoDB `na2hand_shop` and local disk (auto-rewriting legacy /uploads/ links -> /media/bio-link/)
     const col = mongoDb.collection('bio_config');
@@ -571,23 +578,39 @@ async function recordAnalyticsEvent(req, eventData) {
 // --- UNIFIED AUTH HELPERS (Shared 100% between /admin, /shop-admin & /affiliate-admin) ---
 const AUTH_SYNC_VERSION = 'unified_admin_15041911_v3';
 const TOKEN_SIGN_SECRET = process.env.ADMIN_TOKEN_SECRET || 'na2hand_unified_secret_2026';
+const ENV_ADMIN_USER = (process.env.ADMIN_USERNAME || '').trim();
+const ENV_ADMIN_PASS = process.env.ADMIN_PASSWORD !== undefined ? String(process.env.ADMIN_PASSWORD) : '';
+const ADMIN_FORCE_ENV = String(process.env.ADMIN_FORCE_ENV || '').toLowerCase() === 'true';
+
+function getDefaultAuth() {
+  return {
+    username: ENV_ADMIN_USER || 'admin',
+    password: ENV_ADMIN_PASS !== '' ? ENV_ADMIN_PASS : '15041911',
+    syncVersion: AUTH_SYNC_VERSION
+  };
+}
 
 function loadAuth() {
-  const defaultAuth = { username: 'admin', password: '15041911', syncVersion: AUTH_SYNC_VERSION };
+  const defaultAuth = getDefaultAuth();
+  if (ADMIN_FORCE_ENV && ENV_ADMIN_USER && ENV_ADMIN_PASS !== '') {
+    try {
+      fs.writeFileSync(AUTH_FILE, JSON.stringify(defaultAuth, null, 2), 'utf8');
+    } catch {}
+    return defaultAuth;
+  }
   try {
     if (!fs.existsSync(AUTH_FILE)) {
       fs.writeFileSync(AUTH_FILE, JSON.stringify(defaultAuth, null, 2), 'utf8');
       return defaultAuth;
     }
     const parsed = JSON.parse(fs.readFileSync(AUTH_FILE, 'utf8'));
-    // Auto-upgrade once to admin / 15041911 when upgrading to unified v3
     if (parsed.syncVersion !== AUTH_SYNC_VERSION) {
       fs.writeFileSync(AUTH_FILE, JSON.stringify(defaultAuth, null, 2), 'utf8');
       return defaultAuth;
     }
     return {
-      username: parsed.username || 'admin',
-      password: String(parsed.password ?? '15041911'),
+      username: parsed.username || defaultAuth.username,
+      password: String(parsed.password ?? defaultAuth.password),
       syncVersion: AUTH_SYNC_VERSION
     };
   } catch (err) {
@@ -596,9 +619,10 @@ function loadAuth() {
 }
 
 async function saveAuth(auth) {
+  const fallback = getDefaultAuth();
   const payload = {
-    username: String(auth.username || 'admin').trim() || 'admin',
-    password: String(auth.password ?? '15041911'),
+    username: String(auth.username || fallback.username).trim() || fallback.username,
+    password: String(auth.password ?? fallback.password),
     syncVersion: AUTH_SYNC_VERSION
   };
   fs.writeFileSync(AUTH_FILE, JSON.stringify(payload, null, 2), 'utf8');
@@ -619,6 +643,16 @@ async function syncAuthWithMongo(db) {
   try {
     const col = db.collection('admin_auth');
     const remote = await col.findOne({ _id: 'shared_admin_account' });
+    if (ADMIN_FORCE_ENV && ENV_ADMIN_USER && ENV_ADMIN_PASS !== '') {
+      const envAuth = getDefaultAuth();
+      fs.writeFileSync(AUTH_FILE, JSON.stringify(envAuth, null, 2), 'utf8');
+      await col.updateOne(
+        { _id: 'shared_admin_account' },
+        { $set: { ...envAuth, updatedAt: new Date() } },
+        { upsert: true }
+      );
+      return;
+    }
     if (remote && remote.syncVersion === AUTH_SYNC_VERSION && remote.username && remote.password !== undefined) {
       const synced = {
         username: remote.username,
@@ -627,14 +661,14 @@ async function syncAuthWithMongo(db) {
       };
       fs.writeFileSync(AUTH_FILE, JSON.stringify(synced, null, 2), 'utf8');
     } else {
-      const resetAuth = { username: 'admin', password: '15041911', syncVersion: AUTH_SYNC_VERSION };
-      fs.writeFileSync(AUTH_FILE, JSON.stringify(resetAuth, null, 2), 'utf8');
+      const initAuth = getDefaultAuth();
+      fs.writeFileSync(AUTH_FILE, JSON.stringify(initAuth, null, 2), 'utf8');
       await col.updateOne(
         { _id: 'shared_admin_account' },
-        { $set: { ...resetAuth, updatedAt: new Date() } },
+        { $set: { ...initAuth, updatedAt: new Date() } },
         { upsert: true }
       );
-      console.log('🔐 [Auth] Đã đồng bộ tài khoản quản trị dùng chung (/admin, /shop-admin & /affiliate-admin): tk=admin');
+      console.log(`[Auth] Synced shared admin account (/admin, /shop-admin, /affiliate-admin): user=${initAuth.username}`);
     }
   } catch {}
 }

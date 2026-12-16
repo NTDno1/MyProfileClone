@@ -2,11 +2,28 @@
 .cursor/
 .agents/**/mcp_config.json
 
-# Local Environment
+# Local Environment & Secrets (NEVER commit credentials)
 .env*
+**/.env
+**/.env.*
 !**/.env.example
+.deploy.env
+mongodb.env
+
+# Dependencies & Build Artifacts
 node_modules/
+scripts/.seed-deps/
+
+# Persistent Runtime Data & Backups
 storage-data/
+pofology/data/
+bio-link/data/auth.json
+bio-link/data/mongo-settings.json
+bio-link/data/analytics-logs.json
+mongo-data/
+mongo-configdb/
+mongo-backups/
+backups/
 
 # 9Router persistent runtime data & backup archives (contains OAuth tokens & secrets)
 9router/data/

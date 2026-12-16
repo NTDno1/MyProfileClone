@@ -1,10 +1,27 @@
 import { MongoClient, Db, MongoClientOptions } from 'mongodb';
 
-const uri =
-  process.env.MONGODB_URI ||
+const DEFAULT_FALLBACK_URI =
   'mongodb+srv://datt19112001_db_user:1@mongodbdatnt.bc8xywz.mongodb.net/?retryWrites=true&w=majority';
-const dbName = process.env.MONGODB_DB || 'signalr_chat';
 const collectionName = 'analytics';
+
+export function getMongoUri(): string {
+  return (process.env.MONGODB_URI || DEFAULT_FALLBACK_URI).trim();
+}
+
+export function getMongoDbName(): string {
+  return (process.env.MONGODB_DB || 'signalr_chat').trim() || 'signalr_chat';
+}
+
+export function getMongoHostDisplay(): string {
+  const raw = getMongoUri();
+  try {
+    const cleaned = raw.replace(/^mongodb(\+srv)?:\/\//i, '');
+    const afterAt = cleaned.includes('@') ? cleaned.split('@').pop() || cleaned : cleaned;
+    return afterAt.split('/')[0].split('?')[0] || 'localhost:27017';
+  } catch {
+    return 'localhost:27017';
+  }
+}
 
 const options: MongoClientOptions = {
   retryWrites: true,
@@ -29,13 +46,15 @@ async function getConnectedClient(): Promise<MongoClient> {
     return connectingPromise;
   }
 
+  const uri = getMongoUri();
+  const dbName = getMongoDbName();
   const newClient = new MongoClient(uri, options);
   connectingPromise = newClient
     .connect()
     .then((connected) => {
       cachedClient = connected;
       connectingPromise = null;
-      console.log('[MongoDB] ✅ Connected successfully to cluster, db:', dbName);
+      console.log('[MongoDB] Connected successfully to', getMongoHostDisplay(), 'db:', dbName);
       connected.on('close', () => {
         cachedClient = null;
       });
@@ -46,7 +65,7 @@ async function getConnectedClient(): Promise<MongoClient> {
       cachedClient = null;
       connectingPromise = null;
       newClient.close().catch(() => { });
-      console.error('[MongoDB] ❌ Connection error:', err?.message || err);
+      console.error('[MongoDB] Connection error:', err?.message || err);
       throw err;
     });
 
@@ -55,7 +74,7 @@ async function getConnectedClient(): Promise<MongoClient> {
 
 export async function getDatabase(): Promise<Db> {
   const client = await getConnectedClient();
-  return client.db(dbName);
+  return client.db(getMongoDbName());
 }
 
 export async function getAnalyticsCollection() {

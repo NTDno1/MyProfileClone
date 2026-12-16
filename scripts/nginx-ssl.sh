@@ -29,7 +29,11 @@ get_current_nginx_ssl_mode() {
   if [ ! -f "$f" ]; then
     echo "-"
   elif grep -q 'listen.*443.*ssl' "$f" 2>/dev/null; then
-    echo "HTTPS (Certbot 443)"
+    if grep -q 'return 301 https://' "$f" 2>/dev/null; then
+      echo "HTTPS (Certbot 443 + 301)"
+    else
+      echo "HTTPS (Certbot 443 / CF Safe)"
+    fi
   else
     echo "HTTP (:80 / CF Flexible)"
   fi
@@ -65,9 +69,10 @@ check_dns_record() {
     return 0
   else
     log_warn "DNS check '${domain}': Dang tro ve IP [${resolved}] (khac IP VPS ${vps_ip})."
-    log_warn "Neu ban dang bat Cloudflare Proxy (dam may cam), day la binh thuong:"
-    echo "    - Cloudflare che do Flexible  -> CHON muc 2 (HTTP :80, KHONG redirect 301)"
-    echo "    - Cloudflare che do Full      -> Co the chon muc 1 (Certbot HTTPS)"
+    log_warn "Phat hien dang di qua Proxy (VD: Cloudflare dam may cam):"
+    echo "    - Chon muc 1 (Certbot HTTPS): script se tu dung --no-redirect (chay ca :80 & :443 SSL,"
+    echo "      CHONG VONG LAP 301 cho ca Cloudflare Flexible lan Full/Full Strict)."
+    echo "    - Chon muc 2 (HTTP :80): chi chay cong 80 cho Cloudflare Flexible."
     return 2
   fi
 }
@@ -239,15 +244,19 @@ configure_single_project_nginx() {
     fi
   fi
 
-  local vps_ip
+  local vps_ip dns_status=0
   vps_ip="$(get_public_ip)"
-  check_dns_record "$primary_domain" "$vps_ip" || true
+  check_dns_record "$primary_domain" "$vps_ip" || dns_status=$?
 
   write_nginx_vhost "$site_name" "$server_names" "$port" "$is_sse"
 
   echo ""
   echo "  Chon che do SSL / HTTPS cho ${primary_domain}:"
-  echo "    1) Cap SSL HTTPS tu dong bang Certbot + Redirect 301 (DNS Only hoac Cloudflare Full/Strict)"
+  if [ "$dns_status" -eq 2 ]; then
+    echo "    1) Cap SSL HTTPS bang Certbot (tu dong --no-redirect: an toan ca CF Flexible & Full/Strict)"
+  else
+    echo "    1) Cap SSL HTTPS tu dong bang Certbot + Redirect 301 (DNS Only / Truc tiep)"
+  fi
   echo "    2) Chi chay HTTP cong 80, KHONG redirect 301 (Cloudflare Proxied che do Flexible)"
   echo "    3) Giu HTTP cong 80 (chua bat SSL luc nay)"
   read -rp "  -> Lua chon (1 / 2 / 3): " ssl_mode
@@ -268,9 +277,23 @@ configure_single_project_nginx() {
       else
         email_args=("--register-unsafely-without-email")
       fi
-      log_info "Dang xin chung chi SSL Let's Encrypt cho ${server_names}..."
-      if run_root certbot --nginx --non-interactive --agree-tos "${email_args[@]}" "${certbot_domains[@]}" --redirect; then
-        log_ok "Cap chung chi SSL HTTPS thanh cong cho https://${primary_domain}!"
+
+      local redirect_flag="--redirect"
+      if [ "$dns_status" -eq 2 ]; then
+        redirect_flag="--no-redirect"
+        log_info "Phat hien Cloudflare Proxy -> su dung '--no-redirect' (mo ca :80 va :443 SSL, chong vong lap 301)."
+      fi
+
+      local cert_exists_args=()
+      if [ -d "/etc/letsencrypt/live/${primary_domain}" ]; then
+        cert_exists_args=("--keep-until-expiring" "--reinstall")
+        log_info "Da co chung chi SSL hop le cho ${primary_domain} -> dang gan lai vao Nginx (${redirect_flag})..."
+      else
+        log_info "Dang xin chung chi SSL Let's Encrypt cho ${server_names} (${redirect_flag})..."
+      fi
+
+      if run_root certbot --nginx --non-interactive --agree-tos "${cert_exists_args[@]}" "${email_args[@]}" "${certbot_domains[@]}" "${redirect_flag}"; then
+        log_ok "Cap / gan chung chi SSL HTTPS thanh cong cho https://${primary_domain}!"
         run_root systemctl enable certbot.timer >/dev/null 2>&1 || true
         run_root systemctl start certbot.timer >/dev/null 2>&1 || true
         is_https_public="1"
